@@ -1,0 +1,25 @@
+# Never commit audio, consent forms, private speaker maps or big models
+*.wav
+*.mp3
+*.m4a
+*.opus
+*.ogg
+*.aac
+consent/
+consent_PRIVATE/
+*_PRIVATE.txt
+audio_PRIVATE/
+# fastText models, vectors, pools (live on D:\ceng442)
+*.bin
+*.vec
+*.vec.gz
+ft_work/
+pool*/
+pool*.txt
+# generated
+code/tests/_synthetic/
+__pycache__/
+*.pyc
+ceng442_a1_group*.zip
+.venv/
+venv/
