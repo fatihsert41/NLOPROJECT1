@@ -182,7 +182,8 @@ def transcribe(audio_path: Path, args) -> tuple[list[dict], list[str]]:
                          compute_type="int8" if args.device == "cpu" else "default")
     segments, _ = model.transcribe(
         clip, language="tr", beam_size=5, word_timestamps=True, condition_on_previous_text=False,
-        initial_prompt=PROMPT, vad_filter=True,
+        initial_prompt=(PROMPT + " " + args.prompt).strip() if getattr(args, "prompt", "") else PROMPT,
+        hotwords=getattr(args, "hotwords", None) or None, vad_filter=True,
         vad_parameters={"threshold": 0.35, "min_speech_duration_ms": 80, "min_silence_duration_ms": 300,
                         "speech_pad_ms": 150},
         hallucination_silence_threshold=2.0)
@@ -235,6 +236,8 @@ def add_args(ap: argparse.ArgumentParser):
     ap.add_argument("--dialogue-id", required=True)
     ap.add_argument("--speakers", type=int, default=0,
                     help="number of speakers in the excerpt (0 = estimate from the voices, 2-5)")
+    ap.add_argument("--prompt", default="", help="extra context words for Whisper (e.g. Gemini Claude Yargıtay)")
+    ap.add_argument("--hotwords", default="", help="words Whisper should prefer, space separated")
     ap.add_argument("--names", nargs="*", default=[], help="person names to replace with [NAME]")
     ap.add_argument("--places", nargs="*", default=[], help="places/schools/workplaces to replace with [PLACE]")
     ap.add_argument("--reuse-words", action="store_true",
