@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transkript Kontrol</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#667085;--line:#e3e6ec;--acc:#2f6fdb;--ok:#1f9d55;--warn:#c27c0e;--bad:#c0392b;--s1:#e8f0fe;--s2:#fdf0e6;--s3:#e9f7ef;--s4:#f4ecfb;--s5:#fff8d6}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e8ec;--mute:#98a2b3;--line:#2e333d;--acc:#6ea0ff;--s1:#1f2b44;--s2:#3a2a1c;--s3:#1d3328;--s4:#2e2440;--s5:#3a351a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+h1{font-size:16px;margin:0 8px 0 0}button,select,input{font:inherit}
+button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:3px 8px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+.mark{font-size:12px;padding:1px 6px}main{max-width:1100px;margin:0 auto;padding:12px 16px 80px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.row{display:grid;grid-template-columns:44px 88px 1fr;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px}
+.row.cur{outline:2px solid var(--acc)}.row.done{opacity:.75}.row.done .num{color:var(--ok)}
+.num{font-weight:600;color:var(--mute)}.time{font-size:12px;color:var(--mute)}
+textarea{width:100%;min-height:38px;resize:vertical;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:inherit;color:inherit}
+.tools{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center}.low{font-size:12px;color:var(--warn)}
+.sp{font-weight:600;border-radius:6px;padding:2px}.warn{color:var(--warn)}.bad{color:var(--bad)}.ok{color:var(--ok)}
+label.chk{margin-left:auto;font-size:12px;display:flex;gap:4px;align-items:center}
+small{color:var(--mute)}#stats li{margin:2px 0}code{background:var(--bg);padding:0 4px;border-radius:4px}
+@media (max-width:640px){.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Transkript Kontrol</h1>
+  <audio id="au" controls preload="metadata" style="height:32px"></audio>
+  <label><small>Ses dosyası:</small> <input type="file" id="file" accept="audio/*,video/*"></label>
+  <label><small>Hız</small> <select id="rate"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option></select></label>
+  <button class="pri" id="csv">CSV indir</button>
+  <button id="bak">Yedek (JSON)</button>
+  <label><small>Yedek yükle</small> <input type="file" id="load" accept=".json"></label>
+  <button id="undo">Geri al</button>
+</header>
+<main>
+  <div class="panel">
+    <b>Nasıl kullanılır:</b> Her satırda ▶ ile o turu dinle, metni düzelt, konuşmacıyı kontrol et, sonra
+    <i>kontrol edildi</i> kutusunu işaretle. Whisper'ın atladığı kısa tepkileri (<code>Hı hı.</code>,
+    <code>Evet.</code>) <b>+ tepki</b> ile ayrı tur olarak ekle. İşaret düğmeleri imlecin olduğu yere ekler.
+    Kısayollar: <code>Ctrl+Enter</code> satırı çal, <code>Alt+↓/↑</code> sonraki/önceki satır,
+    <code>Ctrl+Shift+L</code> [laughs]. Çalışman tarayıcıda otomatik saklanır; yine de arada <b>Yedek</b> al.
+    Ses dosyası bilgisayarından çıkmaz.
+    <div id="roles" class="tools" style="margin-top:8px"></div>
+  </div>
+  <div class="panel"><b>Kontrol</b><ul id="stats"></ul></div>
+  <div id="rows"></div>
+</main>
+<script>
+const DATA = /*__DATA__*/null;
+const MARKS = ["[laughs]","[pause]","[overlap]","[unclear]","[NAME]","[PLACE]","[NUMBER]"];
+const KEY = "ceng442-review-" + DATA.dialogue_id;
+let st, cur = 0, stopAt = null, undoStack = [];
+const $ = s => document.querySelector(s), au = $("#au");
+
+function load() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  st = saved && saved.turns ? saved : JSON.parse(JSON.stringify(DATA));
+  st.roles = st.roles || {};
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} stats(); }
+function snap() { undoStack.push(JSON.stringify(st)); if (undoStack.length > 50) undoStack.shift(); }
+function speakers() {
+  const s = new Set(Object.keys(st.roles)); st.turns.forEach(t => s.add(t.speaker));
+  return [...s].sort((a, b) => +a.slice(1) - +b.slice(1));
+}
+function fmt(t) { if (t == null) return ""; const m = Math.floor(t / 60); return m + ":" + (t % 60).toFixed(1).padStart(4, "0"); }
+
+function renderRoles() {
+  const box = $("#roles"); box.innerHTML = "<small>Roller (küçük harf, İngilizce: friend, mother, interviewer…):</small>";
+  speakers().forEach(sp => {
+    const i = document.createElement("input"); i.value = st.roles[sp] || ""; i.size = 11; i.placeholder = "rol";
+    i.oninput = () => { st.roles[sp] = i.value.trim().toLowerCase(); save(); };
+    const l = document.createElement("label"); l.innerHTML = `<span class="sp" style="background:var(--s${(+sp.slice(1) - 1) % 5 + 1})">${sp}</span> `;
+    l.appendChild(i); box.appendChild(l);
+  });
+  const add = document.createElement("button"); add.textContent = "+ konuşmacı";
+  add.onclick = () => { const n = speakers().length + 1; st.roles["S" + n] = ""; save(); render(); };
+  box.appendChild(add);
+}
+
+function render() {
+  renderRoles();
+  const box = $("#rows"); box.innerHTML = "";
+  const sps = speakers();
+  st.turns.forEach((t, i) => {
+    const r = document.createElement("div"); r.className = "row" + (t.checked ? " done" : "") + (i === cur ? " cur" : "");
+    r.dataset.i = i;
+    const col = `var(--s${(+t.speaker.slice(1) - 1) % 5 + 1})`;
+    r.innerHTML = `<div><div class="num">${i + 1}</div><button title="Çal (Ctrl+Enter)" data-a="play">▶</button></div>
+      <div><select data-a="sp" class="sp" style="background:${col}">${sps.map(s => `<option ${s === t.speaker ? "selected" : ""}>${s}</option>`).join("")}</select>
+        <div class="time">${fmt(t.start)}–${fmt(t.end)}</div></div>
+      <div><textarea data-a="txt"></textarea>
+        ${t.low && t.low.length ? `<div class="low">Dikkatle dinle (düşük güven): ${t.low.join(", ")}</div>` : ""}
+        <div class="tools">${MARKS.map(m => `<button class="mark" data-a="mark" data-m="${m}">${m}</button>`).join("")}
+          <button class="mark" data-a="react" title="Altına kısa tepki turu ekle">+ tepki</button>
+          <button class="mark" data-a="add" title="Altına boş tur ekle">+ tur</button>
+          <button class="mark" data-a="split" title="İmleçten ikiye böl">böl</button>
+          <button class="mark" data-a="merge" title="Üstteki turla birleştir">↑ birleştir</button>
+          <button class="mark" data-a="del" title="Turu sil">sil</button>
+          <label class="chk"><input type="checkbox" data-a="chk" ${t.checked ? "checked" : ""}> kontrol edildi</label></div></div>`;
+    r.querySelector("textarea").value = t.text;
+    box.appendChild(r);
+  });
+  stats();
+}
+
+function setCur(i, focus) {
+  cur = Math.max(0, Math.min(st.turns.length - 1, i));
+  document.querySelectorAll(".row").forEach(r => r.classList.toggle("cur", +r.dataset.i === cur));
+  const r = document.querySelector(`.row[data-i="${cur}"]`);
+  if (r && focus) { r.scrollIntoView({block: "center"}); r.querySelector("textarea").focus(); }
+}
+function play(i) {
+  const t = st.turns[i]; if (!au.src) { alert("Önce üstten ses dosyasını seç."); return; }
+  if (t.start == null) { const p = st.turns.slice(0, i).reverse().find(x => x.start != null); if (!p) return; au.currentTime = p.end; stopAt = p.end + 3; }
+  else { au.currentTime = Math.max(0, t.start - 0.25); stopAt = t.end + 0.35; }
+  au.playbackRate = +$("#rate").value; au.play();
+}
+au.ontimeupdate = () => { if (stopAt != null && au.currentTime >= stopAt) { au.pause(); stopAt = null; } };
+
+function insertAt(ta, s, i) {
+  const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a, v = ta.value;
+  let ins = s;
+  if (s === "[overlap]") { ta.value = "[overlap] " + v.replace(/^\[overlap\]\s*/, ""); }
+  else {
+    const pre = v.slice(0, a), post = v.slice(b);
+    ins = (pre && !/\s$/.test(pre) ? " " : "") + s + (post && !/^[\s.,!?]/.test(post) ? " " : "");
+    ta.value = pre + ins + post; ta.selectionStart = ta.selectionEnd = (pre + ins).length;
+  }
+  st.turns[i].text = ta.value; save(); ta.focus();
+}
+function other(sp) { const s = speakers(); return s.length > 1 ? s[(s.indexOf(sp) + 1) % s.length] : sp; }
+
+$("#rows").addEventListener("click", e => {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  const r = b.closest(".row"), i = +r.dataset.i, t = st.turns[i], a = b.dataset.a, ta = r.querySelector("textarea");
+  setCur(i);
+  if (a === "play") play(i);
+  else if (a === "mark") insertAt(ta, b.dataset.m, i);
+  else if (["react", "add", "split", "merge", "del"].includes(a)) {
+    snap();
+    if (a === "react" || a === "add") {
+      const txt = a === "react" ? (prompt("Kısa tepki metni:", "Hı hı.") ?? null) : "";
+      if (txt === null) { undoStack.pop(); return; }
+      st.turns.splice(i + 1, 0, {speaker: other(t.speaker), start: t.end, end: t.end, text: txt, low: [], checked: false});
+      cur = i + 1;
+    } else if (a === "split") {
+      const p = ta.selectionStart || Math.floor(ta.value.length / 2);
+      const mid = t.start != null ? t.start + (t.end - t.start) * p / Math.max(1, ta.value.length) : null;
+      st.turns.splice(i + 1, 0, {speaker: other(t.speaker), start: mid, end: t.end, text: ta.value.slice(p).trim(), low: [], checked: false});
+      t.text = ta.value.slice(0, p).trim(); t.end = mid; cur = i + 1;
+    } else if (a === "merge" && i > 0) {
+      const p = st.turns[i - 1]; p.text = (p.text + " " + t.text).trim(); p.end = t.end ?? p.end;
+      p.low = [...new Set([...(p.low || []), ...(t.low || [])])]; p.checked = false; st.turns.splice(i, 1); cur = i - 1;
+    } else if (a === "del") { if (!confirm("Bu tur silinsin mi?")) { undoStack.pop(); return; } st.turns.splice(i, 1); cur = Math.max(0, i - 1); }
+    save(); render(); setCur(cur, true);
+  }
+});
+$("#rows").addEventListener("change", e => {
+  const b = e.target, r = b.closest(".row"); if (!r) return; const i = +r.dataset.i;
+  if (b.dataset.a === "sp") { snap(); st.turns[i].speaker = b.value; save(); render(); setCur(i); }
+  if (b.dataset.a === "chk") { st.turns[i].checked = b.checked; r.classList.toggle("done", b.checked); save(); }
+});
+$("#rows").addEventListener("input", e => { if (e.target.dataset.a === "txt") { const i = +e.target.closest(".row").dataset.i; st.turns[i].text = e.target.value; save(); } });
+$("#rows").addEventListener("focusin", e => { const r = e.target.closest(".row"); if (r) setCur(+r.dataset.i); });
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); play(cur); }
+  else if (e.altKey && e.key === "ArrowDown") { e.preventDefault(); setCur(cur + 1, true); }
+  else if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); setCur(cur - 1, true); }
+  else if (e.ctrlKey && e.shiftKey && (e.key === "L" || e.key === "l")) {
+    e.preventDefault(); const ta = document.querySelector(`.row[data-i="${cur}"] textarea`); if (ta) insertAt(ta, "[laughs]", cur);
+  }
+});
+
+function stats() {
+  const T = st.turns.filter(t => t.text.trim());
+  const cnt = m => T.reduce((n, t) => n + (t.text.split(m).length - 1), 0);
+  const short = T.filter(t => t.text.replace(/\[[^\]]+\]/g, "").trim().split(/\s+/).filter(Boolean).length <= 2).length;
+  const unchecked = st.turns.filter(t => !t.checked).length;
+  const same = T.filter((t, i) => i && T[i - 1].speaker === t.speaker).length;
+  const names = new Set(); T.forEach(t => (t.text.match(/(?<![.!?]\s|^)\b[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}/g) || []).forEach(w => names.add(w)));
+  const noRole = speakers().filter(s => !st.roles[s]);
+  const li = (cls, s) => `<li class="${cls}">${s}</li>`;
+  $("#stats").innerHTML = [
+    li(T.length >= 20 && T.length <= 150 ? "ok" : "bad", `Tur sayısı: <b>${T.length}</b> (20–150 olmalı)`),
+    li(unchecked ? "warn" : "ok", `Kontrol edilmemiş tur: <b>${unchecked}</b>`),
+    li(short ? "ok" : "warn", `Kısa tepki turları (≤2 kelime): <b>${short}</b>`),
+    li("", MARKS.map(m => `${m} ${cnt(m)}`).join(" · ")),
+    li(same ? "warn" : "ok", `Arka arkaya aynı konuşmacı: <b>${same}</b> (sözlü konuşmada genelde birleştirilmeli)`),
+    li(names.size ? "warn" : "ok", `Cümle ortasında büyük harfli kelimeler (isim/yer olabilir → [NAME]/[PLACE]): ${[...names].slice(0, 25).join(", ") || "yok"}`),
+    li(noRole.length ? "warn" : "ok", `Rolü boş konuşmacı: ${noRole.join(", ") || "yok"}`),
+    st.dropped && st.dropped.length ? li("", `Whisper'ın uydurduğu/konuşma dışı olduğu için çıkarılanlar: ${st.dropped.join(" · ")}`) : "",
+    li("", `<small>Model: ${st.model || "?"} · Raporda yazın: "faster-whisper (${st.model}), offline; her satır dinlenerek düzeltildi".</small>`)
+  ].join("");
+}
+
+function csvCell(s) { s = String(s ?? ""); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+$("#csv").onclick = () => {
+  const T = st.turns.filter(t => t.text.trim());
+  const un = st.turns.filter(t => !t.checked).length;
+  if (un && !confirm(`${un} tur henüz "kontrol edildi" işaretli değil. Yine de indirilsin mi?`)) return;
+  const lines = ["dialogue_id,turn_id,speaker,role,text"].concat(T.map((t, i) =>
+    [st.dialogue_id, i + 1, t.speaker, st.roles[t.speaker] || "", t.text.trim().replace(/\s+/g, " ")].map(csvCell).join(",")));
+  download(lines.join("\n") + "\n", `${st.dialogue_id}.csv`, "text/csv;charset=utf-8");
+};
+$("#bak").onclick = () => download(JSON.stringify(st, null, 1), `${st.dialogue_id}_review_backup.json`, "application/json");
+$("#load").onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(s => { snap(); st = JSON.parse(s); save(); render(); }); };
+$("#undo").onclick = () => { if (undoStack.length) { st = JSON.parse(undoStack.pop()); save(); render(); } };
+$("#file").onchange = e => { const f = e.target.files[0]; if (f) au.src = URL.createObjectURL(f); };
+$("#rate").onchange = () => au.playbackRate = +$("#rate").value;
+function download(text, name, type) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+load();
+$("#title").textContent = `${DATA.dialogue_id} · ${DATA.audio_name}`;
+document.title = `${DATA.dialogue_id} kontrol`;
+if (DATA.audio_rel) au.src = DATA.audio_rel;
+au.onerror = () => { if (au.src && !au.src.startsWith("blob:")) au.removeAttribute("src"); };
+render();
+</script>
+</body>
+</html>

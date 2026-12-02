@@ -23,3 +23,10 @@ __pycache__/
 ceng442_a1_group*.zip
 .venv/
 venv/
+# transcription drafts and member packages (live on D:\ceng442)
+drafts/
+teslim/
+data_*.zip
+*.mp4
+*_review.html
+*_review_backup.json

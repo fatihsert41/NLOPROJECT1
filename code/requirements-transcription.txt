@@ -1,0 +1,5 @@
+# Part 1 only (transcription drafts). Not used by the models of Parts 2-5.
+faster-whisper>=1.1.0   # offline Whisper (CTranslate2); model files go to HF_HOME on D:
+yt-dlp[default]>=2025.11.12   # audio of the published YouTube interview (+ EJS solver)
+deno>=2.0               # JavaScript runtime yt-dlp needs for YouTube since late 2025
+numpy

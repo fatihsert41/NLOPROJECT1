@@ -1,49 +1,214 @@
-"""OPTIONAL first-draft transcription with an OFFLINE Whisper model (Part 1 allows this).
+"""Draft transcription of a recording with an OFFLINE Whisper model (Part 1 allows this).
 
-    python tools/transcribe_offline.py D:/ceng442/audio_PRIVATE/dinner.m4a --dialogue-id D07 \
-        --out D:/ceng442/drafts/D07_draft.csv [--model medium]
+    python tools/transcribe_offline.py D:/ceng442/audio_PRIVATE/kayit3.m4a --dialogue-id D01 \
+        --speakers 2 --roles friend friend [--start 0:30 --end 9:45] [--model large-v3-turbo]
 
-* Runs entirely on your computer (faster-whisper); nothing is uploaded.  The model is
-  downloaded once into HF_HOME (set to D:\\ceng442\\whisper_models by setup_windows.ps1).
-* Output is a DRAFT: one row per speech segment, speaker column empty.  You must listen to
-  the audio and correct every line, assign S1/S2/..., merge/split turns, add [laughs],
-  [pause], [overlap], [unclear], and redact names/places/numbers.  Name the tool and model
-  in the report ("faster-whisper, Whisper <size>, offline").
-* Keep audio in D:\\ceng442\\audio_PRIVATE (outside the repository); never submit it.
+Everything runs on your own computer (faster-whisper).  The model is downloaded once into
+HF_HOME (D:\\ceng442\\whisper_models, set by setup_windows.ps1).  Nothing is uploaded.
+
+Output, in D:\\ceng442\\drafts (or --out-dir):
+  D01_draft.csv    the draft in the corpus format: dialogue_id,turn_id,speaker,role,text
+  D01_review.html  open it in a browser: play each turn, fix the text and the speaker, add
+                   short replies the model missed ("Hı hı.", "Evet.") and the marks
+                   [laughs] [pause] [overlap] [unclear] [NAME] [PLACE] [NUMBER] with buttons,
+                   then "CSV indir" saves the corrected dialogue.  THE DRAFT IS NOT THE
+                   TRANSCRIPT: every line must be checked while listening (assignment rule).
+
+What the draft already does
+  * splits the speech into chunks at short silences and GUESSES the speaker of each chunk
+    from its voice (tools/speakers.py); consecutive chunks of one speaker form one turn;
+  * inserts [pause] where a speaker is silent for more than 2 s inside a turn;
+  * turns Whisper's own non-speech notes ("(Gülüşmeler)", "[Gülüyor]") into [laughs];
+  * removes the typical Whisper hallucinations on silence ("Altyazı M.K.",
+    "İzlediğiniz için teşekkürler") and lists them in the review page;
+  * marks words with low recognition confidence so you know where to listen carefully.
+What it cannot do (you add these while listening): [overlap], most [laughs], short
+backchannels that Whisper skipped, real names -> [NAME].
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import json
+import os
+import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+LAUGH = re.compile(r"[\[(*]\s*(gül\w*|kahkaha\w*|laugh\w*)\s*[\])*]|\b(ha){3,}\b|\b(he){3,}\b", re.I)
+NOISE = re.compile(r"[\[(*]\s*(müzik|music|alkış\w*|applause|sessizlik|silence)\s*[\])*]", re.I)
+HALLU = re.compile(r"altyaz[ıi]|izlediğiniz için|abone ol|subtitles by|www\.|\.com\b|m\.k\.", re.I)
+PROMPT = "Hı hı. Evet. Aynen ya. Ee, ıı, şey... Tamam. Hmm, yok ya. Gerçekten mi?"
+
+
+def parse_time(s: str | None) -> float | None:
+    if not s:
+        return None
+    parts = [float(p) for p in s.split(":")]
+    t = 0.0
+    for p in parts:
+        t = t * 60 + p
+    return t
+
+
+def fmt_time(t: float) -> str:
+    return f"{int(t // 60)}:{t % 60:04.1f}"
+
+
+def clean_words(words: list[dict]) -> tuple[list[dict], list[str]]:
+    """Map Whisper's laughter notes to [laughs], drop noise notes and hallucinated lines."""
+    out, dropped = [], []
+    for w in words:
+        t = w["word"].strip()
+        if not t:
+            continue
+        if HALLU.search(t):
+            dropped.append(f"{fmt_time(w['start'])} {t}")
+            continue
+        if LAUGH.fullmatch(t.strip(".,!? ")) or LAUGH.search(t) and len(t) < 15:
+            t = "[laughs]"
+        elif NOISE.search(t):
+            dropped.append(f"{fmt_time(w['start'])} {t}")
+            continue
+        out.append({**w, "word": t})
+    return out, dropped
+
+
+def chunk_words(words: list[dict], gap: float = 0.35) -> list[list[dict]]:
+    """Split the word stream at silences >= gap seconds (a possible change of speaker)."""
+    chunks, cur = [], []
+    for w in words:
+        if cur and (w["start"] - cur[-1]["end"] >= gap or w.get("seg") != cur[-1].get("seg")
+                    and w["start"] - cur[-1]["end"] >= 0.15):
+            chunks.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def build_turns(chunks: list[list[dict]], speakers: list[int], pause: float = 2.0,
+                low_conf: float = 0.5) -> list[dict]:
+    """Merge consecutive chunks of the same speaker into turns; add [pause] for long gaps."""
+    turns = []
+    for ch, sp in zip(chunks, speakers):
+        if turns and turns[-1]["speaker"] == sp:
+            t = turns[-1]
+            if ch[0]["start"] - t["end"] > pause:
+                t["words"].append({"word": "[pause]", "start": t["end"], "end": ch[0]["start"], "probability": 1})
+            t["words"].extend(ch)
+            t["end"] = ch[-1]["end"]
+        else:
+            turns.append({"speaker": sp, "start": ch[0]["start"], "end": ch[-1]["end"], "words": list(ch)})
+    for t in turns:
+        text = " ".join(w["word"] for w in t["words"])
+        text = re.sub(r"\s+([.,!?;:…])", r"\1", text)
+        t["text"] = text.strip()
+        t["low"] = sorted({w["word"].strip(".,!?;:…") for w in t["words"]
+                           if w.get("probability", 1) < low_conf and not w["word"].startswith("[")})
+        del t["words"]
+    return turns
+
+
+def write_outputs(turns, dropped, args, audio_path: Path, out_dir: Path, meta: dict | None = None):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    roles = args.roles or []
+    role_of = {i + 1: (roles[i] if i < len(roles) else "") for i in range(max(args.speakers, len(roles)))}
+    csv_path = out_dir / f"{args.dialogue_id}_draft.csv"
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["dialogue_id", "turn_id", "speaker", "role", "text"])
+        for i, t in enumerate(turns, 1):
+            w.writerow([args.dialogue_id, i, f"S{t['speaker']}", role_of.get(t["speaker"], ""), t["text"]])
+    data = {
+        "dialogue_id": args.dialogue_id, "audio_name": audio_path.name,
+        "audio_rel": os.path.relpath(audio_path, out_dir).replace("\\", "/") if audio_path.drive == out_dir.drive else "",
+        "n_speakers": args.speakers, "roles": {f"S{k}": v for k, v in role_of.items()},
+        "model": args.model, "dropped": dropped, "meta": meta or {},
+        "turns": [{"speaker": f"S{t['speaker']}", "start": round(t["start"], 2), "end": round(t["end"], 2),
+                   "text": t["text"], "low": t["low"], "checked": False} for t in turns],
+    }
+    tpl = (Path(__file__).parent / "review_template.html").read_text(encoding="utf-8")
+    html = tpl.replace("/*__DATA__*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
+    html_path = out_dir / f"{args.dialogue_id}_review.html"
+    html_path.write_text(html, encoding="utf-8")
+    print(f"\n{len(turns)} draft turns")
+    print(f"  draft CSV  : {csv_path}")
+    print(f"  review page: {html_path}   <- open in Chrome/Edge, listen and correct every line")
+    if dropped:
+        print(f"  removed {len(dropped)} non-speech/hallucinated pieces (listed in the review page)")
+    if not 20 <= len(turns) <= 150:
+        print("  NOTE: a dialogue must have 20-150 turns; choose --start/--end accordingly.")
+    return csv_path, html_path
+
+
+def transcribe(audio_path: Path, args) -> tuple[list[dict], list[str]]:
+    try:
+        from faster_whisper import WhisperModel, decode_audio
+    except ImportError:
+        raise SystemExit("faster-whisper is missing: setup_windows.bat -WithWhisper  (or pip install faster-whisper)")
+    from speakers import guess_speakers, SR
+
+    audio = decode_audio(str(audio_path), sampling_rate=SR)
+    t0 = parse_time(args.start) or 0.0
+    t1 = parse_time(args.end) or len(audio) / SR
+    clip = audio[int(t0 * SR): int(t1 * SR)]
+    print(f"audio {fmt_time(len(audio) / SR)}; transcribing {fmt_time(t0)}-{fmt_time(t1)} "
+          f"with {args.model} on {args.device} (first run downloads the model)...")
+    model = WhisperModel(args.model, device=args.device,
+                         compute_type="int8" if args.device == "cpu" else "default")
+    segments, _ = model.transcribe(
+        clip, language="tr", beam_size=5, word_timestamps=True, condition_on_previous_text=False,
+        initial_prompt=PROMPT, vad_filter=True,
+        vad_parameters={"threshold": 0.35, "min_speech_duration_ms": 80, "min_silence_duration_ms": 300,
+                        "speech_pad_ms": 150},
+        hallucination_silence_threshold=2.0)
+    words = []
+    for si, seg in enumerate(segments):
+        print(f"[{fmt_time(seg.start + t0)}] {seg.text.strip()}")
+        for w in seg.words or []:
+            words.append({"word": w.word, "start": w.start + t0, "end": w.end + t0,
+                          "probability": w.probability, "seg": si})
+    words, dropped = clean_words(words)
+    chunks = chunk_words(words, args.gap)
+    spans = [(c[0]["start"], c[-1]["end"]) for c in chunks]
+    speakers = guess_speakers(audio, spans, args.speakers)
+    return build_turns(chunks, speakers), dropped
+
+
+def default_device() -> str:
+    try:
+        import ctranslate2
+        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except Exception:
+        return "cpu"
+
+
+def add_args(ap: argparse.ArgumentParser):
+    ap.add_argument("--dialogue-id", required=True)
+    ap.add_argument("--speakers", type=int, default=2, help="number of speakers in the excerpt")
+    ap.add_argument("--roles", nargs="*", help="role of S1 S2 ... e.g. mother daughter (lower-case English)")
+    ap.add_argument("--start", help="excerpt start, m:ss (optional)")
+    ap.add_argument("--end", help="excerpt end, m:ss (optional)")
+    ap.add_argument("--model", default="large-v3-turbo",
+                    help="large-v3-turbo (default, good Turkish, fast), large-v3 (best, slow on CPU), medium, small")
+    ap.add_argument("--device", default=None, help="cpu or cuda (default: cuda if an NVIDIA GPU is found)")
+    ap.add_argument("--gap", type=float, default=0.35, help="silence (s) that may separate two speakers")
+    ap.add_argument("--out-dir", default=str(Path(os.environ.get("CENG442_HOME", "D:/ceng442")) / "drafts"))
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("audio")
-    ap.add_argument("--dialogue-id", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--model", default="medium", help="tiny/base/small/medium/large-v3")
-    ap.add_argument("--device", default="auto", help="cpu, cuda or auto")
+    add_args(ap)
     args = ap.parse_args(argv)
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError:
-        raise SystemExit("pip install faster-whisper   (or run setup_windows.ps1 -WithWhisper)")
-
-    model = WhisperModel(args.model, device=args.device, compute_type="int8")
-    segments, info = model.transcribe(args.audio, language="tr", vad_filter=True)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    n = 0
-    with open(out, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["dialogue_id", "turn_id", "speaker", "role", "text", "start_s", "end_s"])
-        for seg in segments:
-            n += 1
-            w.writerow([args.dialogue_id, n, "", "", seg.text.strip(), f"{seg.start:.1f}", f"{seg.end:.1f}"])
-            print(f"[{seg.start:7.1f}] {seg.text.strip()}")
-    print(f"\n{n} draft segments -> {out}\nNow correct every line while listening to the audio.")
+    args.device = args.device or default_device()
+    audio_path = Path(args.audio).resolve()
+    turns, dropped = transcribe(audio_path, args)
+    write_outputs(turns, dropped, args, audio_path, Path(args.out_dir).resolve())
 
 
 if __name__ == "__main__":

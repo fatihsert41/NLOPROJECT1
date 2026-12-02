@@ -22,7 +22,11 @@ a1/evaluate.py       Part 5: results table, baseline, per-type scores, figure
 a1/label_quality.py  Part 5: ann1 vs ann2 vs gold training labels; agreed vs adjudicated
 a1/error_analysis.py Part 5: 20 errors for manual categorisation
 a1/run_all.py        reproduces every number in the report
-tools/               WhatsApp import, offline Whisper draft, pool preparation, downloads, zip
+tools/transcribe_offline.py  offline Whisper draft + speaker guess + review page (Part 1)
+tools/review_template.html   browser page to correct drafts by ear, add marks, export CSV
+tools/youtube_to_turns.py    published interview: audio download, source row, draft
+tools/member_files.py        per-member CSVs (add/check/zip) and group merge
+tools/                       WhatsApp import, pool preparation, downloads, submission zip
 tests/               synthetic smoke test (toy data, never part of the corpus)
 ```
 

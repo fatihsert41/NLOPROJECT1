@@ -60,6 +60,30 @@ D:\ceng442\venv\Scripts\activate
 cd code
 ```
 
+## Transkripsiyon (Whisper) ve YouTube
+
+Ayrıntılar `docs/transkripsiyon_rehberi.md` dosyasında. Kısaca:
+
+1. `setup_windows.bat -WithWhisper` ile çevrimdışı Whisper, yt-dlp ve deno D: sürücüsüne kurulur.
+2. Ses kaydını taslağa çevirin. Çıktı bir taslak CSV ve bir **kontrol sayfası** (HTML) olur:
+   ```
+   python tools\transcribe_offline.py <kayıt> --dialogue-id D01 --speakers 2 --roles friend friend
+   ```
+3. YouTube röportajı için sesi indirin. Kaynak satırı da hazırlanır:
+   ```
+   python tools\youtube_to_turns.py <link> --dialogue-id D05 --start 0:00 --end 10:00
+   ```
+4. Kontrol sayfasında her satırı dinleyerek düzeltin. Kısa tepkiler ve
+   [laughs]/[pause]/[overlap]/[unclear] işaretleri düğmelerle eklenir. Bitince
+   **CSV indir** deyin.
+5. Kişisel dosyalarınızı oluşturup kontrol edin:
+   ```
+   python tools\member_files.py add/check/zip
+   ```
+   `zip` komutu data.zip ile aynı yapıyı üretir. Zülal birleştirme için `merge` kullanır.
+
+Zülal'in data.zip dosyası için yapılan inceleme `docs/data_zip_inceleme.md` dosyasında.
+
 ## Adım adım iş planı (5 gün kaldı, hızlı plan)
 
 | Gün | İş | Komut / dosya |

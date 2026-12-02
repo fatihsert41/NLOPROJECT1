@@ -4,7 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\setup_windows.ps1
 # Istege bagli:
 #   -Root E:\ceng442        baska bir surucu/klasor
-#   -WithWhisper            cevrimdisi konusma tanima (faster-whisper) da kur
+#   -WithWhisper            cevrimdisi konusma tanima (faster-whisper) + YouTube ses indirici (yt-dlp)
 #   -DownloadVectors        hazir fastText Turkce vektorlerini indir (cc.tr.300.bin, ~7 GB acilmis)
 #   -DownloadSubtitles      etiketsiz havuz icin OpenSubtitles Turkce ilk 3M satir
 
@@ -64,7 +64,9 @@ if ($WithWhisper) {
     # Yalnizca transkripsiyon taslagi icin; ses dosyalari bilgisayarinizdan cikmaz.
     $env:HF_HOME = Join-Path $Root "whisper_models"
     [Environment]::SetEnvironmentVariable("HF_HOME", $env:HF_HOME, "User")
-    & $VPy -m pip install faster-whisper
+    & $VPy -m pip install -r (Join-Path $ProjectDir "code\requirements-transcription.txt")
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root "drafts"), (Join-Path $Root "teslim"), (Join-Path $Root "youtube") | Out-Null
+    Write-Host "Whisper modeli ilk transkripsiyonda $env:HF_HOME icine iner (large-v3-turbo ~1.6 GB)."
 }
 
 # 3) Duman testi: sentetik veriyle tum hattin calistigini dogrular
