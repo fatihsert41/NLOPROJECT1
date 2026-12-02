@@ -88,10 +88,24 @@ def kmeans(X: np.ndarray, k: int, seed: int = 442, iters: int = 100, restarts: i
     return best[1]
 
 
+def silhouette(X: np.ndarray, lab: np.ndarray) -> float:
+    D = np.sqrt(((X[:, None, :] - X[None]) ** 2).sum(-1))
+    ks = np.unique(lab)
+    if len(ks) < 2:
+        return -1.0
+    s = []
+    for i in range(len(X)):
+        same = lab == lab[i]
+        a = D[i, same].sum() / max(1, same.sum() - 1)
+        b = min(D[i, lab == k].mean() for k in ks if k != lab[i])
+        s.append((b - a) / max(a, b, 1e-9))
+    return float(np.mean(s))
+
+
 def guess_speakers(audio: np.ndarray, spans: list[tuple[float, float]], n: int) -> list[int]:
-    """Cluster time spans (seconds) into n speakers. Returns 1-based speaker numbers,
+    """Cluster time spans (seconds) into n speakers (n <= 0: estimate n). Returns 1-based numbers,
     numbered in order of first appearance (the first voice is S1)."""
-    if n <= 1 or len(spans) < n:
+    if n == 1 or len(spans) < max(n, 2):
         return [1] * len(spans)
     feats, ok = [], []
     for s, e in spans:
@@ -99,10 +113,12 @@ def guess_speakers(audio: np.ndarray, spans: list[tuple[float, float]], n: int) 
         ok.append(sig is not None)
         feats.append(sig if sig is not None else None)
     good = [f for f in feats if f is not None]
-    if len(good) < n:
+    if len(good) < max(n, 2):
         return [1] * len(spans)
     X = np.array(good)
     X = (X - X.mean(0)) / (X.std(0) + 1e-9)
+    if n <= 0:  # estimate the number of speakers (2-5) by the silhouette score
+        n = max(range(2, min(5, len(X) - 1) + 1), key=lambda k: silhouette(X, kmeans(X, k)))
     lab_good = iter(kmeans(X, n))
     labels, last = [], 0
     for o in ok:

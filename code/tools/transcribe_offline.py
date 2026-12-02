@@ -77,11 +77,13 @@ def clean_words(words: list[dict]) -> tuple[list[dict], list[str]]:
 
 
 def chunk_words(words: list[dict], gap: float = 0.35) -> list[list[dict]]:
-    """Split the word stream at silences >= gap seconds (a possible change of speaker)."""
+    """Split the word stream at silences >= gap seconds and at sentence ends: the places
+    where the speaker may change."""
     chunks, cur = [], []
     for w in words:
+        prev_end_sentence = bool(cur) and cur[-1]["word"].rstrip().endswith((".", "?", "!", "…"))
         if cur and (w["start"] - cur[-1]["end"] >= gap or w.get("seg") != cur[-1].get("seg")
-                    and w["start"] - cur[-1]["end"] >= 0.15):
+                    and w["start"] - cur[-1]["end"] >= 0.15 or prev_end_sentence):
             chunks.append(cur)
             cur = []
         cur.append(w)
@@ -113,8 +115,21 @@ def build_turns(chunks: list[list[dict]], speakers: list[int], pause: float = 2.
     return turns
 
 
+def anonymize(text: str, names: list[str], places: list[str]) -> str:
+    """Replace the given names / places (and their suffixed forms, e.g. "Kübra'yla",
+    "Kübra 'yla") with [NAME] / [PLACE].  A pre-pass only: read every line anyway."""
+    text = re.sub(r"(\w) ['’](\w)", r"\1'\2", text)  # Whisper writes "Ankara 'ya"
+    for terms, mark in ((places, "[PLACE]"), (names, "[NAME]")):
+        for term in sorted(terms or [], key=len, reverse=True):
+            pat = re.compile(r"(?<![\w\[])" + re.escape(term) + r"(?:['’](\w+)|(?=\W|$))", re.I)
+            text = pat.sub(lambda m: mark + (f"'{m.group(1)}" if m.group(1) else ""), text)
+    return text
+
+
 def write_outputs(turns, dropped, args, audio_path: Path, out_dir: Path, meta: dict | None = None):
     out_dir.mkdir(parents=True, exist_ok=True)
+    for t in turns:
+        t["text"] = anonymize(t["text"], getattr(args, "names", None), getattr(args, "places", None))
     roles = args.roles or []
     role_of = {i + 1: (roles[i] if i < len(roles) else "") for i in range(max(args.speakers, len(roles)))}
     csv_path = out_dir / f"{args.dialogue_id}_draft.csv"
@@ -150,9 +165,14 @@ def transcribe(audio_path: Path, args) -> tuple[list[dict], list[str]]:
         from faster_whisper import WhisperModel, decode_audio
     except ImportError:
         raise SystemExit("faster-whisper is missing: setup_windows.bat -WithWhisper  (or pip install faster-whisper)")
-    from speakers import guess_speakers, SR
+    from speakers import SR
 
-    audio = decode_audio(str(audio_path), sampling_rate=SR)
+    audio = load_audio(audio_path, decode_audio, SR)
+    words_json = Path(args.out_dir) / f"{args.dialogue_id}_words.json"
+    if args.reuse_words and words_json.exists():
+        print(f"re-using recognised words from {words_json} (no new transcription)")
+        saved = json.loads(words_json.read_text(encoding="utf-8"))
+        return segment(audio, saved["words"], args)
     t0 = parse_time(args.start) or 0.0
     t1 = parse_time(args.end) or len(audio) / SR
     clip = audio[int(t0 * SR): int(t1 * SR)]
@@ -172,11 +192,35 @@ def transcribe(audio_path: Path, args) -> tuple[list[dict], list[str]]:
         for w in seg.words or []:
             words.append({"word": w.word, "start": w.start + t0, "end": w.end + t0,
                           "probability": w.probability, "seg": si})
+    words_json.parent.mkdir(parents=True, exist_ok=True)
+    words_json.write_text(json.dumps({"model": args.model, "words": words}, ensure_ascii=False), encoding="utf-8")
+    return segment(audio, words, args)
+
+
+def segment(audio, words, args):
+    from speakers import guess_speakers
     words, dropped = clean_words(words)
     chunks = chunk_words(words, args.gap)
     spans = [(c[0]["start"], c[-1]["end"]) for c in chunks]
     speakers = guess_speakers(audio, spans, args.speakers)
+    args.speakers = max(speakers) if speakers else 1
+    print(f"speakers: {args.speakers}")
     return build_turns(chunks, speakers), dropped
+
+
+def load_audio(path: Path, decode_audio, sr: int):
+    """Decode to mono float32 at sr Hz; falls back to the ffmpeg program if PyAV fails."""
+    try:
+        return decode_audio(str(path), sampling_rate=sr)
+    except Exception as e:
+        import shutil
+        import subprocess
+        import numpy as np
+        if not shutil.which("ffmpeg"):
+            raise SystemExit(f"could not decode {path}: {e}  (install ffmpeg or a compatible PyAV)")
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-f", "f32le",
+                              "-ac", "1", "-ar", str(sr), "-"], check=True, capture_output=True).stdout
+        return np.frombuffer(raw, dtype=np.float32).copy()
 
 
 def default_device() -> str:
@@ -189,7 +233,12 @@ def default_device() -> str:
 
 def add_args(ap: argparse.ArgumentParser):
     ap.add_argument("--dialogue-id", required=True)
-    ap.add_argument("--speakers", type=int, default=2, help="number of speakers in the excerpt")
+    ap.add_argument("--speakers", type=int, default=0,
+                    help="number of speakers in the excerpt (0 = estimate from the voices, 2-5)")
+    ap.add_argument("--names", nargs="*", default=[], help="person names to replace with [NAME]")
+    ap.add_argument("--places", nargs="*", default=[], help="places/schools/workplaces to replace with [PLACE]")
+    ap.add_argument("--reuse-words", action="store_true",
+                    help="re-segment the saved <id>_words.json instead of transcribing again")
     ap.add_argument("--roles", nargs="*", help="role of S1 S2 ... e.g. mother daughter (lower-case English)")
     ap.add_argument("--start", help="excerpt start, m:ss (optional)")
     ap.add_argument("--end", help="excerpt end, m:ss (optional)")
